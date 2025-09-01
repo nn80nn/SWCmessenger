@@ -1,6 +1,7 @@
 package nvi.server.swcmessenger.services;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import nvi.server.swcmessenger.databases.ClientRepository;
 import nvi.server.swcmessenger.models.Client;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -10,10 +11,12 @@ import java.util.Optional;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class ClientService {
 
     private final ClientRepository clientRepository;
-    private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
+    private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder(12);
+    private final JwtService jwtService;
 
     public boolean clientExists(String email) {
         return clientRepository.findByEmail(email).isPresent();
@@ -24,9 +27,11 @@ public class ClientService {
         if (clientOptional.isPresent()) {
             Client client = clientOptional.get();
             if (passwordEncoder.matches(password, client.getPasswordHash())) {
+                log.info("Authentication successful for email: {}", email);
                 return client;
             }
         }
+        log.warn("Authentication failed for email: {}", email);
         return null;
     }
 
@@ -35,12 +40,12 @@ public class ClientService {
             throw new IllegalArgumentException("Клиент с таким email уже существует");
         }
         client.setPasswordHash(passwordEncoder.encode(rawPassword));
-        return clientRepository.save(client);
+        Client savedClient = clientRepository.save(client);
+        log.info("New client created: {}", savedClient.getEmail());
+        return savedClient;
     }
 
-    // Для примера: "токен" — это email, в реальном проекте JWT!
     public String getEmailFromToken(String token) {
-        if (clientExists(token)) return token;
-        return null;
+        return jwtService.extractEmail(token);
     }
 }

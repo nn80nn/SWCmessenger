@@ -2,6 +2,7 @@ package nvi.server.swcmessenger.websocket;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import nvi.server.swcmessenger.models.ChatMessage;
 import nvi.server.swcmessenger.services.ClientService;
 import nvi.server.swcmessenger.services.MessageQueueService;
@@ -12,25 +13,26 @@ import org.springframework.web.socket.handler.TextWebSocketHandler;
 
 @Component
 @RequiredArgsConstructor
+@Slf4j
 public class AuthWebSocketHandler extends TextWebSocketHandler {
 
     private final ClientService clientService;
     private final MessageQueueService messageQueueService;
     private final SessionRegistry sessionRegistry;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper;
 
     @Override
     public void afterConnectionEstablished(WebSocketSession session) throws Exception {
         String token = getToken(session);
         String email = clientService.getEmailFromToken(token);
         if (email == null) {
-            System.out.println("[WS] Invalid token: " + token);
+            log.warn("Invalid token attempt: {}", token);
             session.close(CloseStatus.NOT_ACCEPTABLE.withReason("Invalid token"));
             return;
         }
         sessionRegistry.put(email, session);
         session.getAttributes().put("email", email);
-        System.out.println("[WS] Connected: " + email + ", sessionId=" + session.getId());
+        log.info("WebSocket connected: {}, sessionId={}", email, session.getId());
     }
 
     @Override
@@ -38,20 +40,21 @@ public class AuthWebSocketHandler extends TextWebSocketHandler {
         String email = (String) session.getAttributes().get("email");
         if (email != null) {
             sessionRegistry.remove(email);
-            System.out.println("[WS] Disconnected: " + email + ", sessionId=" + session.getId());
+            log.info("WebSocket disconnected: {}, sessionId={}", email, session.getId());
         }
     }
 
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
         String email = (String) session.getAttributes().get("email");
-        System.out.println("[WS] Message from " + email + ": " + message.getPayload());
+        log.info("WebSocket message from {}: {}", email, message.getPayload());
         try {
             ChatMessage chatMessage = objectMapper.readValue(message.getPayload(), ChatMessage.class);
+            chatMessage.setSender(email);
             messageQueueService.handleIncomingMessage(chatMessage);
         } catch (Exception e) {
-            System.out.println("[WS] Ошибка при разборе сообщения: " + e.getMessage());
-            e.printStackTrace();
+            log.error("Error parsing WebSocket message from {}: {}", email, e.getMessage(), e);
+            session.sendMessage(new TextMessage("{\"error\":\"Ошибка обработки сообщения\"}"));
         }
     }
 
@@ -66,18 +69,17 @@ public class AuthWebSocketHandler extends TextWebSocketHandler {
         return null;
     }
 
-    // Heartbeat: каждые 10 секунд отправлять ping всем подключённым сессиям
-    @Scheduled(fixedRate = 10000)
+    @Scheduled(fixedRate = 30000)
     public void sendHeartbeat() {
         for (var entry : sessionRegistry.getAll().entrySet()) {
             WebSocketSession session = entry.getValue();
             if (session != null && session.isOpen()) {
                 try {
-                    session.sendMessage(new TextMessage("{\"type\":\"HEARTBEAT\",\"content\":\"ping from server\"}"));
-                    System.out.println("[WS] Heartbeat sent to: " + entry.getKey());
+                    session.sendMessage(new TextMessage("{\"type\":\"HEARTBEAT\",\"content\":\"ping\"}"));
+                    log.debug("Heartbeat sent to: {}", entry.getKey());
                 } catch (Exception e) {
-                    System.out.println("[WS] Heartbeat error for: " + entry.getKey());
-                    e.printStackTrace();
+                    log.warn("Heartbeat error for: {}", entry.getKey());
+                    sessionRegistry.remove(entry.getKey());
                 }
             }
         }
